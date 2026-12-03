@@ -121,6 +121,8 @@ pipeline {
                         docker run -d \
                             --name kanban-container \
                             --restart unless-stopped \
+                            --memory=512m \
+                            --cpus=0.5 \
                             -p 8081:8080 \
                             "$PREVIOUS_IMAGE"
                     '''

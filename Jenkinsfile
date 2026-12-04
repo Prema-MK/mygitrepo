@@ -70,7 +70,7 @@ pipeline {
             steps {
                 script {
                     env.ACTIVE_PORT = sh(
-                        script: '''grep -oE 'proxy_pass http://127\.0\.0\.1:[0-9]+' "$NGINX_CONFIG" | tail -1 | grep -oE '[0-9]+$' ''',
+                        script: '''grep -oE 'proxy_pass http://127[.]0[.]0[.]1:[0-9]+' "$NGINX_CONFIG" | tail -1 | grep -oE '[0-9]+$' ''',
                         returnStdout: true
                     ).trim()
 

@@ -135,13 +135,7 @@ pipeline {
         stage('Switch Nginx Traffic') {
             steps {
                 sh '''
-                    sudo -n sed -i \
-                        "s|proxy_pass http://127.0.0.1:$ACTIVE_PORT;|proxy_pass http://127.0.0.1:$TARGET_PORT;|" \
-                        "$NGINX_CONFIG"
-
-                    sudo -n nginx -t
-
-                    sudo -n systemctl reload nginx
+                    sudo -n /usr/local/bin/kanban-switch.sh "$TARGET_PORT"
                 '''
 
                 script {
@@ -186,13 +180,7 @@ pipeline {
                     echo 'Deployment failed. Restoring traffic to the previous container.'
 
                     sh '''
-                        sudo -n sed -i \
-                            "s|proxy_pass http://127.0.0.1:$TARGET_PORT;|proxy_pass http://127.0.0.1:$ACTIVE_PORT;|" \
-                            "$NGINX_CONFIG" || true
-
-                        sudo -n nginx -t &&
-                        sudo -n systemctl reload nginx || true
-
+                        sudo -n /usr/local/bin/kanban-switch.sh "$ACTIVE_PORT" || true
                         docker rm -f "$TARGET_CONTAINER" || true
                     '''
                 }

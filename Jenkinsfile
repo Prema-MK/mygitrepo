@@ -7,6 +7,7 @@ pipeline {
 
     environment {
         IMAGE_NAME = 'prema263/kanban-app'
+        NGINX_CONFIG = '/etc/nginx/conf.d/kanban.conf'
     }
 
     stages {
@@ -65,47 +66,114 @@ pipeline {
             }
         }
 
-        stage('Deploy to EC2') {
+        stage('Identify Active Slot') {
             steps {
                 script {
-                    env.PREVIOUS_IMAGE = sh(
-                        script: "docker inspect --format='{{.Config.Image}}' kanban-container 2>/dev/null || true",
+                    env.ACTIVE_PORT = sh(
+                        script: "grep -oE 'proxy_pass http://127\\\\.0\\\\.0\\\\.1:[0-9]+' '$NGINX_CONFIG' | tail -1 | grep -oE '[0-9]+$'",
                         returnStdout: true
                     ).trim()
-                }
 
+                    if (!(env.ACTIVE_PORT in ['8082', '8083'])) {
+                        error("Unexpected active port: ${env.ACTIVE_PORT}")
+                    }
+
+                    env.TARGET_PORT = env.ACTIVE_PORT == '8082' ? '8083' : '8082'
+
+                    env.ACTIVE_CONTAINER = env.ACTIVE_PORT == '8082' ?
+                        'kanban-green' : 'kanban-blue'
+
+                    env.TARGET_CONTAINER = env.TARGET_PORT == '8082' ?
+                        'kanban-green' : 'kanban-blue'
+
+                    env.TRAFFIC_SWITCHED = 'false'
+
+                    echo "Active container: ${env.ACTIVE_CONTAINER}"
+                    echo "Target container: ${env.TARGET_CONTAINER}"
+                    echo "Target port: ${env.TARGET_PORT}"
+                }
+            }
+        }
+
+        stage('Deploy New Container') {
+            steps {
                 sh '''
                     docker pull "$IMAGE_NAME:$IMAGE_TAG"
 
-                    docker stop kanban-container || true
-                    docker rm kanban-container || true
+                    docker rm -f "$TARGET_CONTAINER" || true
 
                     docker run -d \
-                        --name kanban-container \
+                        --name "$TARGET_CONTAINER" \
                         --restart unless-stopped \
                         --memory=512m \
                         --cpus=0.5 \
-                        -p 8081:8080 \
+                        -p "127.0.0.1:$TARGET_PORT:8080" \
                         "$IMAGE_NAME:$IMAGE_TAG"
                 '''
             }
         }
 
-        stage('Health Check') {
+        stage('Health Check New Container') {
             steps {
                 sh '''
                     for i in $(seq 1 12); do
-                        if curl -fsS http://localhost:8081/ >/dev/null; then
-                            echo "Application health check passed"
+                        if curl -fsS "http://127.0.0.1:$TARGET_PORT/" >/dev/null; then
+                            echo "New container health check passed"
                             exit 0
                         fi
 
-                        echo "Waiting for application..."
+                        echo "Waiting for new container..."
                         sleep 5
                     done
 
-                    echo "Health check failed"
+                    echo "New container health check failed"
                     exit 1
+                '''
+            }
+        }
+
+        stage('Switch Nginx Traffic') {
+            steps {
+                sh '''
+                    sudo -n sed -i \
+                        "s|proxy_pass http://127.0.0.1:$ACTIVE_PORT;|proxy_pass http://127.0.0.1:$TARGET_PORT;|" \
+                        "$NGINX_CONFIG"
+
+                    sudo -n nginx -t
+
+                    sudo -n systemctl reload nginx
+                '''
+
+                script {
+                    env.TRAFFIC_SWITCHED = 'true'
+                }
+            }
+        }
+
+        stage('Verify Application') {
+            steps {
+                sh '''
+                    for i in $(seq 1 12); do
+                        if curl -fsS http://127.0.0.1:8081/ >/dev/null; then
+                            echo "Application is healthy through Nginx"
+                            exit 0
+                        fi
+
+                        echo "Waiting for application through Nginx..."
+                        sleep 5
+                    done
+
+                    echo "Application verification failed"
+                    exit 1
+                '''
+            }
+        }
+
+        stage('Remove Old Container') {
+            steps {
+                sh '''
+                    docker rm -f "$ACTIVE_CONTAINER" || true
+                    echo "Old container removed"
                 '''
             }
         }
@@ -114,26 +182,25 @@ pipeline {
     post {
         failure {
             script {
-                if (env.PREVIOUS_IMAGE?.trim()) {
-                    echo "Deployment failed. Rolling back to ${env.PREVIOUS_IMAGE}"
+                if (env.ACTIVE_PORT?.trim() && env.TARGET_PORT?.trim()) {
+                    echo 'Deployment failed. Restoring traffic to the previous container.'
 
                     sh '''
-                        docker rm -f kanban-container || true
+                        sudo -n sed -i \
+                            "s|proxy_pass http://127.0.0.1:$TARGET_PORT;|proxy_pass http://127.0.0.1:$ACTIVE_PORT;|" \
+                            "$NGINX_CONFIG" || true
 
-                        docker run -d \
-                            --name kanban-container \
-                            --restart unless-stopped \
-                            --memory=512m \
-                            --cpus=0.5 \
-                            -p 8081:8080 \
-                            "$PREVIOUS_IMAGE"
+                        sudo -n nginx -t &&
+                        sudo -n systemctl reload nginx || true
+
+                        docker rm -f "$TARGET_CONTAINER" || true
                     '''
                 }
             }
         }
 
         success {
-            echo 'CI/CD pipeline completed successfully'
+            echo 'Blue-green deployment completed successfully'
         }
     }
 }
